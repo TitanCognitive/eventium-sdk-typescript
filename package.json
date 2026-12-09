@@ -1,0 +1,64 @@
+{
+  "name": "@eventium/sdk",
+  "version": "0.1.0",
+  "description": "Official TypeScript/JavaScript client for the Eventium API",
+  "keywords": [
+    "eventium",
+    "atlas",
+    "agents",
+    "memory",
+    "mcp",
+    "api",
+    "sdk"
+  ],
+  "license": "Apache-2.0",
+  "author": "Titan Virtual Corp. <info@titanvx.com>",
+  "homepage": "https://developer.eventium.ai/sdks/",
+  "bugs": {
+    "url": "https://www.eventium.ai/contact"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "lint": "eslint src test",
+    "contract:drift": "python ../contract/pipeline/check_drift.py",
+    "prepublishOnly": "npm run typecheck && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "@types/node": "22.10.2",
+    "eslint": "9.17.0",
+    "tsup": "8.3.5",
+    "typescript": "5.7.2",
+    "typescript-eslint": "8.18.1",
+    "vitest": "2.1.8"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
