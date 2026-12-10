@@ -5,7 +5,7 @@
  * these SDKs shipped URLs that did not exist, and an author address nobody had
  * verified. Registry metadata is **immutable per version** on both npm and
  * PyPI, so a wrong link is published forever — and a package whose "report a
- * bug" link 404s is the same class of defect as the `titanvx_sdk` example that
+ * bug" link 404s is the same class of defect as an earlier example that
  * named a package existing nowhere.
  *
  * URLs are checked twice: offline against an allow-list carrying the date each
@@ -99,7 +99,7 @@ describe('published URLs', () => {
   });
 
   it('omit a repository field while the repository is private', () => {
-    // git.eventium.ai answers 303 to a login page. An npm `repository` field
+    // The private engineering repository answers 303 to a login page. An npm `repository` field
     // pointing there renders a link nobody outside the company can open, and
     // npm provenance needs a PUBLIC repo on a supported CI regardless.
     expect(pkg.repository).toBeUndefined();
