@@ -24,6 +24,7 @@ import {
   ENV_API_KEY,
   redirectIsSafe,
   resolveOptions,
+  SAFE_METHODS,
   shouldRetryConnection,
   shouldRetryStatus,
   type EventiumOptions,
@@ -39,6 +40,7 @@ import {
   EventiumConfigError,
 } from './errors.js';
 import { redactBody, redactHeaders } from './redaction.js';
+import { AgentStream } from './agentStream.js';
 import { ChatStream } from './streaming.js';
 import { VERSION } from './version.js';
 
@@ -54,8 +56,11 @@ import {
   PlatformResource,
   SkillsResource,
   WebhooksResource,
+  DevAgentResource,
+  DeveloperResource,
   WorkspacesResource,
 } from './resources/index.js';
+import { newIdempotencyKey } from './resources/shared.js';
 
 /** A hard ceiling on redirect hops, independent of `followRedirects`. */
 const MAX_REDIRECTS = 5;
@@ -146,6 +151,8 @@ export class Eventium {
   readonly documents: DocumentsResource;
   readonly media: MediaResource;
   readonly workspaces: WorkspacesResource;
+  readonly devAgent: DevAgentResource;
+  readonly developer: DeveloperResource;
 
   readonly #resolved: ResolvedOptions;
   readonly #logger?: Logger;
@@ -166,6 +173,8 @@ export class Eventium {
     this.documents = new DocumentsResource(this);
     this.media = new MediaResource(this);
     this.workspaces = new WorkspacesResource(this);
+    this.devAgent = new DevAgentResource(this);
+    this.developer = new DeveloperResource(this);
   }
 
   get baseUrl(): string {
@@ -209,7 +218,37 @@ export class Eventium {
     else if (this.#resolved.bearerToken) {
       headers.set('authorization', `Bearer ${this.#resolved.bearerToken}`);
     }
-    if (spec.idempotencyKey) headers.set('idempotency-key', spec.idempotencyKey);
+    // Idempotency-Key on EVERY non-safe method, caller value first and a
+    // minted UUID as the fallback.
+    //
+    // WHY UNCONDITIONALLY, rather than on the five operations the contract
+    // names as requiring it. The contract understates the requirement: the
+    // gateway's `IdempotencyService.claim()` defaults to `required=True` and
+    // is called from ~50 non-test call sites, exactly one of which opts out,
+    // while the published document marks the header required on five
+    // operations. Implementing the contract exactly therefore still omits the
+    // header wherever those sets differ. Measured against production on
+    // 2026-12-11, `POST /api/chat/threads` without it answers
+    // `422 VALIDATION_FAILED, details.field = "Idempotency-Key"`. The
+    // product's own web client sets it on every non-GET/HEAD request and does
+    // not consult the contract at all.
+    //
+    // This is the ONE place it happens, so every operation is covered and a
+    // new resource method cannot forget it. `buildHeaders` is called once per
+    // logical call — before the retry loop, with the resulting `Headers`
+    // reused for every attempt — so all attempts of one call carry the SAME
+    // key and a retried write is deduplicated rather than applied twice.
+    //
+    // Note what is deliberately NOT done here: `spec.idempotencyKey` is left
+    // untouched, because the retry predicates read it to decide whether an
+    // unsafe method may be replayed. Minting into it would silently make the
+    // SDK auto-retry POSTs on every path. See `shouldRetryStatus`.
+    if (!SAFE_METHODS.has(spec.method.toUpperCase())) {
+      headers.set('idempotency-key', spec.idempotencyKey || newIdempotencyKey());
+    } else if (spec.idempotencyKey) {
+      // A caller who explicitly passes one on a safe method still gets it.
+      headers.set('idempotency-key', spec.idempotencyKey);
+    }
     // The gateway echoes X-Request-ID into error envelopes, which is how a
     // caller correlates a failure with their own logs.
     if (spec.requestId) headers.set('x-request-id', spec.requestId);
@@ -367,6 +406,103 @@ export class Eventium {
    * authentication or entitlement failure throws immediately rather than
    * appearing as an empty stream.
    */
+  /**
+   * Open a Server-Sent Events stream.
+   *
+   * Separate from {@link streamNdjson} because the two routes answer
+   * different framings and the readers are not interchangeable:
+   * `/api/chat/stream` is `application/x-ndjson`, `/api/dev/agent/turn` is
+   * `text/event-stream`.
+   *
+   * Two deliberate differences from the NDJSON path, both forced by the
+   * contract rather than chosen:
+   *
+   * - **No `lastEventId`.** This route does not accept `Last-Event-ID`, so
+   *   there is no resume and an interrupted turn is re-run. Accepting the
+   *   parameter and dropping it would be worse than not offering it.
+   * - **`idempotencyKey` instead.** The contract declares `Idempotency-Key`
+   *   as optional on this operation, and given there is no resume it is the
+   *   only thing that makes a retry safe.
+   */
+  async streamSse(
+    path: string,
+    spec: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      idempotencyKey?: string;
+      requestId?: string;
+      signal?: AbortSignal;
+      strictSequence?: boolean;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<AgentStream> {
+    const headers = this.buildHeaders(
+      {
+        method: 'POST',
+        path,
+        body: spec.body,
+        headers: {
+          ...(spec.idempotencyKey ? { 'idempotency-key': spec.idempotencyKey } : {}),
+          ...spec.headers,
+        },
+        requestId: spec.requestId,
+      },
+      'text/event-stream',
+    );
+    const url = this.buildUrl(path, undefined);
+
+    this.#logger?.debug?.('eventium sse stream', {
+      url,
+      headers: redactHeaders(headers),
+      body: spec.body === undefined ? undefined : redactBody(spec.body),
+    });
+
+    const budget = withTimeout(spec.timeoutMs ?? this.#resolved.timeout.stream, spec.signal);
+    let response: Response;
+    try {
+      response = await this.#resolved.fetch(url, {
+        method: 'POST',
+        headers,
+        body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
+        redirect: 'manual',
+        signal: budget.signal,
+        ...(this.#resolved.credentials ? { credentials: this.#resolved.credentials } : {}),
+      });
+    } catch (cause) {
+      const wasTimeout = budget.timedOut();
+      budget.cleanup();
+      if (spec.signal?.aborted && !wasTimeout) {
+        throw new APIAbortError(`POST ${path} was aborted by the caller`);
+      }
+      if (wasTimeout) {
+        throw new APITimeoutError(`POST ${path} timed out before the stream opened`, { cause });
+      }
+      throw new APIConnectionError(
+        `POST ${path} failed before the stream opened: ${String(cause)}`,
+        { cause },
+      );
+    }
+
+    if (response.status >= 300) {
+      const rawBody = await response.text();
+      const responseHeaders = headersToRecord(response.headers);
+      budget.cleanup();
+      throw errorFromResponse(
+        response.status,
+        responseHeaders,
+        isJsonContentType(responseHeaders['content-type']) ? safeParse(rawBody) : undefined,
+        rawBody,
+      );
+    }
+
+    if (!response.body) {
+      budget.cleanup();
+      throw new APIResponseValidationError(`POST ${path} returned 200 with no response body`);
+    }
+
+    return new AgentStream(response.body, budget.cleanup, spec.strictSequence ?? true);
+  }
+
   async streamNdjson(
     path: string,
     spec: {
@@ -374,6 +510,8 @@ export class Eventium {
       headers?: Record<string, string>;
       lastEventId?: string;
       requestId?: string;
+      /** Overrides the key the transport would otherwise mint for this call. */
+      idempotencyKey?: string;
       signal?: AbortSignal;
       strictSequence?: boolean;
       timeoutMs?: number;
@@ -389,6 +527,7 @@ export class Eventium {
           ...spec.headers,
         },
         requestId: spec.requestId,
+        idempotencyKey: spec.idempotencyKey,
       },
       'application/x-ndjson',
     );

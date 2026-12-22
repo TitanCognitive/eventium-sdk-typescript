@@ -69,17 +69,24 @@ function publishedOperations(): string[] {
 describe('the pinned contract', () => {
   it('is the document we think it is', () => {
     expect(CONTRACT.info.title).toBe('Eventium API');
-    expect(CONTRACT.info.version).toBe('2026-08-11');
+    expect(CONTRACT.info.version).toBe('2026-12-10.1');
     expect(CONTRACT.servers?.[0]?.url).toBe('https://api.eventium.ai');
-    expect(CONTRACT_PATHS.size).toBe(34);
-    expect(publishedOperations()).toHaveLength(39);
+    expect(CONTRACT_PATHS.size).toBe(37);
+    expect(publishedOperations()).toHaveLength(42);
   });
 
   it('declares the credential this SDK sends', () => {
     const schemes = (CONTRACT.components as { securitySchemes: Record<string, unknown> })
       .securitySchemes;
     expect(schemes.ApiKeyAuth).toEqual({ type: 'apiKey', in: 'header', name: 'X-Api-Key' });
-    expect((schemes.BearerAuth as { scheme: string }).scheme).toBe('bearer');
+    // BearerAuth is GONE from the contract as of the 37/42 re-pin, and this
+    // assertion is INVERTED rather than deleted. It used to assert the
+    // PRESENCE of a credential production refuses -- in a test named for the
+    // credential this SDK actually sends. An SDK that advertises a rejected
+    // auth scheme sends developers to debug their token instead of their
+    // header, so the absence is the property worth guarding.
+    expect(schemes.BearerAuth).toBeUndefined();
+    expect(Object.keys(schemes).sort()).toEqual(['ApiKeyAuth']);
   });
 
   it('is byte-identical to the authoritative snapshot', () => {
@@ -98,11 +105,60 @@ describe('the pinned contract', () => {
       file_sha256: string;
     };
     expect(lock.contract_version).toBe(contractVersion());
-    expect(lock.path_count).toBe(34);
-    expect(lock.operation_count).toBe(39);
-    expect(createHash('sha256').update(readFileSync(AUTHORITATIVE)).digest('hex')).toBe(
-      lock.file_sha256,
-    );
+    expect(lock.path_count).toBe(37);
+    expect(lock.operation_count).toBe(42);
+    // STILL FAILS ON A MISMATCH -- this block only explains WHY, and that is
+    // the point. The lock holds the digest of the COMMITTED blob (LF). This
+    // hashes the WORKING TREE. On a checkout made before .gitattributes
+    // gained the openapi.json eol=lf rule, the working tree is CRLF and git
+    // reports the tree CLEAN, because its clean filter normalises on read --
+    // so the defect is invisible to git status, and this digest is the only
+    // thing that sees it.
+    //
+    // Diagnosed 2026-11-26 after Phase 7 hit it three runs running and
+    // reported *.json as uncovered. The rule DOES cover it; it simply does
+    // not retroactively rewrite a tree already on disk. Declared is not in
+    // effect.
+    //
+    // NOT normalised before hashing, deliberately: that would make this pass
+    // against a tree not matching its lock, and this is the only one of the
+    // three contract checks that can see a formatting-only change. The other
+    // two compare the copies to each other, or exit 0 on additive drift.
+    const onDisk = readFileSync(AUTHORITATIVE);
+    const actual = createHash('sha256').update(onDisk).digest('hex');
+    if (actual !== lock.file_sha256) {
+      // Drop CR by VALUE where it precedes LF. Byte-exact, no escapes.
+      const asLf = Buffer.from(
+        onDisk.filter((byte, i) => !(byte === 13 && onDisk[i + 1] === 10)),
+      );
+      const lfDigest = createHash('sha256').update(asLf).digest('hex');
+      if (lfDigest === lock.file_sha256) {
+        const NL = String.fromCharCode(10);
+        throw new Error(
+          [
+            'The contract MATCHES its lock, but your working tree has CRLF',
+            'line endings, so the raw bytes hash differently.',
+            '',
+            '  on disk    ' + actual,
+            '  LF-normal  ' + lfDigest + '   <- equals the lock',
+            '',
+            'The repository is CORRECT and needs no commit. Your checkout',
+            'predates the openapi.json eol=lf rule in .gitattributes, which',
+            'governs commit and checkout but does not rewrite a tree already',
+            'on disk.',
+            '',
+            'To fix the tree: delete every covered file and restore it from',
+            'the index. Covered names are openapi.json and contract.lock.json,',
+            'at any depth -- 11 files today, so list them with git ls-files',
+            'rather than by hand.',
+            '',
+            'Do NOT fix this by normalising before hashing. That makes the',
+            'guard tolerate a tree that does not match its lock.',
+          ].join(NL),
+        );
+      }
+    }
+    expect(actual).toBe(lock.file_sha256);
   });
 });
 
@@ -180,7 +236,7 @@ describe('cross-language agreement', () => {
     expect([...pythonPaths].filter((path) => !typescriptPaths.has(path))).toEqual([]);
   });
 
-  it('names the same twelve namespaces as the Python SDK', () => {
+  it('names the same fourteen namespaces as the Python SDK', () => {
     const client = new Eventium({ apiKey: 'evk_x', env: {} });
     // camelCase here, snake_case there; the set is the same.
     const namespaces = [
@@ -196,11 +252,13 @@ describe('cross-language agreement', () => {
       'documents',
       'media',
       'workspaces',
+      'devAgent',
+      'developer',
     ];
     for (const name of namespaces) {
       expect(name in client, `client.${name} is missing`).toBe(true);
     }
-    expect(namespaces).toHaveLength(12);
+    expect(namespaces).toHaveLength(14);
   });
 });
 

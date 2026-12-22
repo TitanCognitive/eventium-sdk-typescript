@@ -104,6 +104,14 @@ describe('the client never exposes the credential', () => {
     expect(keys).toEqual([
       'apiKeys',
       'chat',
+      // The Developer Agent Gateway namespaces, 2026-12-02. Added to the
+      // EXPLICIT list rather than relaxing this to a length or subset check:
+      // the point of an exact set is that a new enumerable property on the
+      // client is a decision, and the property this test exists to catch --
+      // a leaked resolved-options field holding the API key -- would be
+      // exactly such an addition. A length check would have passed it.
+      'devAgent',
+      'developer',
       'documents',
       'health',
       'marketplace',

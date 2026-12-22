@@ -6,4 +6,4 @@
  * published package whose metadata and `VERSION` disagree is not possible.
  */
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.6';

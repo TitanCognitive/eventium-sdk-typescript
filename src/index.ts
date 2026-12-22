@@ -75,6 +75,13 @@ export {
 
 export { mask, redactBody, redactHeaders, REDACTED } from './redaction.js';
 
+export {
+  AgentStream,
+  agentEventText,
+  isTerminal as isTerminalAgentEvent,
+  TERMINAL_AGENT_EVENTS,
+  type AgentEvent,
+} from './agentStream.js';
 export { ChatStream } from './streaming.js';
 
 export {
@@ -105,6 +112,7 @@ export {
   type SkillInstallParams,
   type Thread,
   type ThreadCreateParams,
+  type StreamMode,
   type ThreadMode,
   type WebhookDelivery,
   type WebhookEndpoint,
@@ -117,7 +125,18 @@ export {
 
 export { contractSnapshot, contractVersion, type ContractDocument } from './contract.js';
 
-export { newClientThreadId, pageItems, PATHS } from './resources/shared.js';
+export {
+  newClientRequestId,
+  newClientThreadId,
+  newIdempotencyKey,
+  pageItems,
+  PATHS,
+  randomUuid,
+  STREAM_MODES,
+  THREAD_MODES,
+  threadIdOf,
+  unwrapThread,
+} from './resources/shared.js';
 
 export {
   ApiKeysResource,

@@ -41,9 +41,11 @@ import type {
   WebhookTestParams,
   WebhookTestResult,
 } from '../types.js';
+import type { AgentStream } from '../agentStream.js';
 import type { ChatStream } from '../streaming.js';
 import {
   chatStreamBody,
+  unwrapThread,
   documentsIngestBody,
   fillPath,
   pageItems,
@@ -55,6 +57,24 @@ import {
   webhookEndpointCreateBody,
   webhookEndpointUpdateBody,
 } from './shared.js';
+
+/** Query parameters for `GET /api/marketplace/listings`. */
+function listingQuery(
+  kind?: string,
+  category?: string,
+  limit?: number,
+  cursor?: string,
+): Record<string, string> | undefined {
+  const query: Record<string, string> = {};
+  if (kind !== undefined) query['kind'] = requireText(kind, 'kind');
+  if (category !== undefined) query['category'] = requireText(category, 'category');
+  if (limit !== undefined) {
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('limit must be an integer >= 1');
+    query['limit'] = String(limit);
+  }
+  if (cursor !== undefined) query['cursor'] = requireText(cursor, 'cursor');
+  return Object.keys(query).length === 0 ? undefined : query;
+}
 
 abstract class Resource {
   constructor(protected readonly client: Eventium) {}
@@ -333,7 +353,12 @@ export class ChatThreadsResource extends Resource {
   async create(params: ThreadCreateParams & RequestOptions = {}): Promise<Thread> {
     const { mode, clientThreadId, title, workspaceId, projectId, channelId, extra, ...options } =
       params;
-    return this.client.request<Thread>({
+    // The 201 is an ENVELOPE -- `{ schema_version, thread }` -- so the decoded
+    // body is not the thread. Returning it unchanged handed the caller an
+    // object whose `id` was undefined from a wholly successful create, with
+    // nothing thrown and nothing logged. The published contract declares no
+    // schema for this response, so only the gateway source settles it.
+    const payload = await this.client.request<unknown>({
       method: 'POST',
       path: PATHS.chatThreads,
       body: threadCreateBody({
@@ -347,6 +372,7 @@ export class ChatThreadsResource extends Resource {
       }),
       ...options,
     });
+    return unwrapThread(payload) as Thread;
   }
 }
 
@@ -362,20 +388,61 @@ export class ChatResource extends Resource {
   /**
    * `POST /api/chat/stream` — run a turn, streaming NDJSON events.
    *
+   * A turn happens inside a thread, so `threadId` is REQUIRED: create one
+   * first and stream against its id. The one-argument form this comment used
+   * to show — `client.chat.stream({ message: 'Hello' })` — constructed a
+   * request the gateway refuses with `422`, and was printed in our own README
+   * through 0.1.2.
+   *
    * ```ts
-   * const stream = await client.chat.stream({ message: 'Hello' });
+   * const thread = await client.chat.threads.create({ title: 'Helios' });
+   * const stream = await client.chat.stream({
+   *   message: 'What do you know about project Helios?',
+   *   threadId: thread.id,
+   * });
    * for await (const event of stream) process.stdout.write(deltaText(event));
    * ```
    *
-   * Breaking out of the loop closes the body, which cancels the turn. Pass
-   * `lastEventId: stream.lastEventId` to resume rather than re-run.
+   * Breaking out of the loop closes the body, which cancels the turn. To
+   * resume rather than re-run, pass `lastEventId: stream.lastEventId` **and
+   * the same `clientRequestId` the interrupted turn used** — an unknown value
+   * on reconnect makes the server dispatch a second execution instead of
+   * re-attaching, a silent duplicate run rather than a visible error.
    */
   async stream(params: ChatStreamParams): Promise<ChatStream> {
-    const { message, threadId, workspaceId, projectId, channelId, extra, ...rest } = params;
+    const {
+      message,
+      threadId,
+      mode,
+      clientRequestId,
+      messageId,
+      attachmentIds,
+      context,
+      rule,
+      workspaceId,
+      projectId,
+      channelId,
+      extra,
+      ...rest
+    } = params;
     return this.client.streamNdjson(PATHS.chatStream, {
-      body: chatStreamBody({ message, threadId, workspaceId, projectId, channelId, extra }),
+      body: chatStreamBody({
+        message,
+        threadId,
+        mode,
+        clientRequestId,
+        messageId,
+        attachmentIds,
+        context,
+        rule,
+        workspaceId,
+        projectId,
+        channelId,
+        extra,
+      }),
       lastEventId: rest.lastEventId,
       requestId: rest.requestId,
+      idempotencyKey: rest.idempotencyKey,
       signal: rest.signal,
     });
   }
@@ -468,13 +535,65 @@ export class SkillsResource extends Resource {
 /** Exchange listings: discovery, publication and installation. */
 export class MarketplaceResource extends Resource {
   /** `GET /api/marketplace/listings` — visible versioned listings. */
-  async listListings(options: RequestOptions = {}): Promise<MarketplaceListing[]> {
+  /**
+   * `GET /api/marketplace/listings` — ONE PAGE of visible listings.
+   *
+   * This method previously sent no query parameters at all. That was correct
+   * against contract 34/39 and became a silent defect at 37/42, where the
+   * operation gained `limit` and `cursor` and its success schema became
+   * `MarketplaceListingPage` carrying `next_cursor`: the caller got page one,
+   * from a 200, with no way to learn more existed and no way to ask for it.
+   *
+   * Use {@link listListingsPage} when you need the continuation token.
+   */
+  async listListings(
+    options: RequestOptions & {
+      kind?: string;
+      category?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ): Promise<MarketplaceListing[]> {
+    const { kind, category, limit, cursor, ...rest } = options;
     const payload = await this.client.request({
       method: 'GET',
       path: PATHS.marketplaceListings,
-      ...options,
+      query: listingQuery(kind, category, limit, cursor),
+      ...rest,
     });
     return pageItems<MarketplaceListing>(payload);
+  }
+
+  /**
+   * One page plus its continuation token.
+   *
+   * Returns `{ listings, nextCursor }`. `nextCursor` is `undefined` on the
+   * last page; pass it back as `cursor` for the next one.
+   */
+  async listListingsPage(
+    options: RequestOptions & {
+      kind?: string;
+      category?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ): Promise<{ listings: MarketplaceListing[]; nextCursor?: string }> {
+    const { kind, category, limit, cursor, ...rest } = options;
+    const payload = await this.client.request({
+      method: 'GET',
+      path: PATHS.marketplaceListings,
+      query: listingQuery(kind, category, limit, cursor),
+      ...rest,
+    });
+    const record =
+      typeof payload === 'object' && payload !== null
+        ? (payload as Record<string, unknown>)
+        : {};
+    const next = record['next_cursor'];
+    return {
+      listings: pageItems<MarketplaceListing>(payload),
+      nextCursor: typeof next === 'string' && next !== '' ? next : undefined,
+    };
   }
 
   /**
@@ -578,7 +697,7 @@ export class WorkspacesResource extends Resource {
    * `POST /api/workspaces/{workspace_id}/memory-selection`
    *
    * Selects which Atlas memory the workspace reads and writes. It changes
-   * which memory authority answers, and never bypasses the required memory broker.
+   * which memory authority answers, and never bypasses Atlas.
    */
   async selectMemory(
     workspaceId: string,
@@ -589,6 +708,81 @@ export class WorkspacesResource extends Resource {
       method: 'POST',
       path: fillPath(PATHS.workspaceMemorySelection, { workspace_id: workspaceId }),
       body: requireMapping(selection, 'selection'),
+      ...options,
+    });
+  }
+}
+
+/**
+ * The Developer Agent Gateway, `/api/dev/agent/`.
+ *
+ * Distinct from Atlas memory: per the gateway's own refusal text this surface
+ * "does not require" an Atlas entitlement, so a key with memory scopes but no
+ * active entitlement can still run a turn here.
+ */
+export class DevAgentResource extends Resource {
+  /**
+   * `GET /api/dev/agent/models` — models this turn may route to.
+   *
+   * Forwarded unchanged: the published 200 declares no schema properties, so
+   * naming fields here would be inventing them.
+   */
+  async models(options: RequestOptions = {}): Promise<unknown> {
+    return this.client.request({
+      method: 'GET',
+      path: PATHS.devAgentModels,
+      ...options,
+    });
+  }
+
+  /**
+   * `POST /api/dev/agent/turn` — one governed turn, as SSE.
+   *
+   * Returns an {@link AgentStream}, which is **not** a {@link ChatStream}:
+   * this route answers `text/event-stream` while `/api/chat/stream` answers
+   * `application/x-ndjson`, and the two framings cannot share a reader.
+   *
+   * `body` is forwarded as given. The published request body is `required`
+   * and declares no properties, so there is no shape to validate against and
+   * inventing one would reject payloads the gateway accepts.
+   *
+   * **No resume.** Unlike the chat stream this route does not accept
+   * `Last-Event-ID`, so an interrupted turn is re-run, not resumed.
+   * `idempotencyKey` maps to the `Idempotency-Key` header the contract
+   * declares as optional here — the only way to make a retry safe given
+   * there is no resume.
+   */
+  async turn(
+    body: Record<string, unknown>,
+    options: {
+      idempotencyKey?: string;
+      requestId?: string;
+      signal?: AbortSignal;
+      strictSequence?: boolean;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<AgentStream> {
+    return this.client.streamSse(PATHS.devAgentTurn, {
+      body: requireMapping(body, 'body'),
+      ...options,
+    });
+  }
+}
+
+/** Developer-tier introspection endpoints. */
+export class DeveloperResource extends Resource {
+  /**
+   * `GET /api/developer/mcp-test/catalog`.
+   *
+   * The MCP browser-testing allowlist **and this credential's scopes** — the
+   * one published route that answers "what is my key allowed to do".
+   * Forwarded unchanged; the published 200 declares no schema properties
+   * beyond the `api_key_scopes` array.
+   */
+  async mcpTestCatalog(options: RequestOptions = {}): Promise<unknown> {
+    return this.client.request({
+      method: 'GET',
+      path: PATHS.developerMcpTestCatalog,
       ...options,
     });
   }

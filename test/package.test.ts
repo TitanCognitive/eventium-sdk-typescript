@@ -99,7 +99,7 @@ describe('published URLs', () => {
   });
 
   it('omit a repository field while the repository is private', () => {
-    // The private engineering repository answers 303 to a login page. An npm `repository` field
+    // git.eventium.ai answers 303 to a login page. An npm `repository` field
     // pointing there renders a link nobody outside the company can open, and
     // npm provenance needs a PUBLIC repo on a supported CI regardless.
     expect(pkg.repository).toBeUndefined();
@@ -187,6 +187,34 @@ describe('package shape', () => {
   it('keeps VERSION and package.json in agreement', () => {
     expect(VERSION).toBe(pkg.version);
   });
+
+  it('keeps the lockfile in agreement too', () => {
+    // 0.1.2 exists as a release partly because these three drifted. The
+    // lockfile records the package's own version twice: the document root and
+    // the root package entry.
+    const lock = JSON.parse(readFileSync(`${HERE}../package-lock.json`, 'utf8')) as {
+      version: string;
+      packages: Record<string, { version?: string }>;
+    };
+    expect(lock.version).toBe(pkg.version);
+    expect(lock.packages['']?.version).toBe(pkg.version);
+  });
+
+  it('has the version as the NEWEST released changelog heading, not merely present', () => {
+    // DELIBERATELY AN EQUALITY, NOT A MEMBERSHIP. The obvious form of this
+    // test is `expect(changelog).toContain(pkg.version)`, and it is close to
+    // worthless: once the first entry is written, "the version appears
+    // somewhere in the changelog" is satisfied forever, including by a release
+    // that forgot to add its own entry and by one whose entry is for an older
+    // version. What has to hold is that the TOP released heading is THIS
+    // version -- so a bump without an entry fails, and an entry added below an
+    // older one fails too.
+    const changelog = readFileSync(`${HERE}../CHANGELOG.md`, 'utf8');
+    const headings = [...changelog.matchAll(/^## \[([^\]]+)\]/gm)].map((m) => m[1] as string);
+    const released = headings.filter((h) => h.toLowerCase() !== 'unreleased');
+    expect(released.length, 'the changelog records no released version').toBeGreaterThan(0);
+    expect(released[0]).toBe(pkg.version);
+  });
 });
 
 describe('cross-language agreement on metadata', () => {
@@ -208,5 +236,19 @@ describe('cross-language agreement on metadata', () => {
         true,
       );
     }
+  });
+
+  // `gitHead` is STAMPED at publish time by scripts/githead.mjs and CLEARED afterwards,
+  // because npm silently fails to add it when publishing from a linked git worktree:
+  // @npmcli/package-json resolves `.git/HEAD` as a file path and swallows the error with
+  // a literal `// do nothing`, never shelling out to git. A COMMITTED value would be
+  // correct for exactly one commit and silently wrong for every commit after, so this
+  // asserts the field is absent from the repository. If a publish failed midway and left
+  // one behind, this test is what catches it before it is committed.
+  it('carries no committed gitHead', () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+      gitHead?: string;
+    };
+    expect(pkg.gitHead).toBeUndefined();
   });
 });

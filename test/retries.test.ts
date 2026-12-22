@@ -13,7 +13,14 @@ import {
   shouldRetryStatus,
   type ResolvedRetry,
 } from '../src/index.js';
-import { BASE_URL, canonicalError, makeClient, makeRetryingClient, MockGateway } from './helpers.js';
+import {
+  BASE_URL,
+  canonicalError,
+  makeClient,
+  makeRetryingClient,
+  MockGateway,
+  UUID_RE,
+} from './helpers.js';
 
 const POLICY: ResolvedRetry = {
   maxRetries: 3,
@@ -128,13 +135,25 @@ describe('end to end', () => {
     expect(gateway.count('GET', '/api/me/scopes')).toBe(1);
   });
 
-  it('sends a POST without an idempotency key exactly once', async () => {
+  it('sends a POST whose key the SDK minted exactly once, despite the header', async () => {
+    // THE CONTROL FOR THE MOST DANGEROUS PART OF THE 0.1.3 HEADER CHANGE.
+    // The transport now puts an `Idempotency-Key` on every non-safe request.
+    // `shouldRetryStatus` grants retry eligibility on the presence of a key,
+    // so if the MINTED key reached that predicate this SDK would silently
+    // begin auto-retrying POSTs on every path -- including the paths where
+    // there is no evidence the server holds a claim to deduplicate against,
+    // making the "retry" a genuine duplicate write.
+    //
+    // So: header present, retry still refused. Both halves are asserted,
+    // because asserting only the count would pass just as well if the header
+    // had quietly stopped being sent.
     const gateway = new MockGateway().route('POST', '/api/documents/ingest', {
       status: 503,
       json: { error: 'down' },
     });
     await expect(makeRetryingClient(gateway).documents.ingest({ content: 'hello' })).rejects.toThrow();
     expect(gateway.count('POST', '/api/documents/ingest')).toBe(1);
+    expect(gateway.last.headers['idempotency-key']).toMatch(UUID_RE);
   });
 
   it('retries a POST that carries an idempotency key', async () => {

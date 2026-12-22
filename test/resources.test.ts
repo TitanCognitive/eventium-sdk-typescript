@@ -19,7 +19,9 @@ import {
   makeClient,
   MockGateway,
   PROJECT,
+  THREAD,
   THREAD_CLIENT_ID,
+  UUID_RE,
   WORKSPACE,
 } from './helpers.js';
 
@@ -60,7 +62,38 @@ describe('health and platform', () => {
     });
     const config = await makeClient(gateway).platform.config();
     expect(config.mcp_url).toBe('https://mcp.eventium.ai/mcp');
-    expect(config.feature_flags?.mcp_enabled).toBe(true);
+
+    // BOTH HALVES, because either alone is satisfied by a mistake.
+    //
+    // The typed `feature_flags` accessor was removed before first publication:
+    // eight of nine advertised flags appear in zero server conditionals, and a
+    // typed accessor makes every key an unremovable contract. The DATA is still
+    // reachable -- `EventiumObject` declares `[key: string]: unknown` -- so
+    // removing the type must not remove the value.
+    //
+    // (1) the value is still there, via the index signature and a cast
+    const flags = config.feature_flags as Record<string, unknown> | undefined;
+    expect(flags?.mcp_enabled).toBe(true);
+
+    // (2) and it is NOT typed, which a runtime assertion cannot express.
+    //
+    //     WHAT THIS CATCHES, AND WHAT IT DOES NOT -- measured, both directions:
+    //       feature_flags: Record<string, unknown>    CAUGHT
+    //                                                 TS2578 unused @ts-expect-error
+    //       feature_flags?: Record<string, unknown>   *** NOT CAUGHT ***
+    //
+    //     The optional form keeps the directive USED, because `.mcp_enabled` on
+    //     a possibly-undefined value is still an error -- so the directive has
+    //     something to suppress and tsc reports nothing.
+    //
+    //     That is the weaker half and it matters: `?` is exactly the form that
+    //     was removed, so this pin does NOT catch a straight reversion. It is
+    //     kept because it catches the stronger restoration and costs nothing,
+    //     and the limit is written here rather than discovered by someone
+    //     trusting it. A claimed guard with an unstated blind spot is worse
+    //     than no guard.
+    // @ts-expect-error feature_flags is deliberately untyped; read it off `raw`
+    expect(config.feature_flags.mcp_enabled).toBe(true);
   });
 });
 
@@ -289,7 +322,7 @@ describe('webhooks', () => {
 describe('chat threads', () => {
   it('lists threads', async () => {
     const gateway = new MockGateway().route('GET', '/api/chat/threads', {
-      json: { threads: [{ id: 't1', title: 'First', mode: 'single' }] },
+      json: { schema_version: '1.0', items: [{ id: THREAD, title: 'First', mode: 'single' }] },
     });
     const threads = await makeClient(gateway).chat.threads.list();
     expect(threads[0]?.title).toBe('First');
@@ -298,7 +331,7 @@ describe('chat threads', () => {
   it('pins the schema version and mints a client thread id', async () => {
     const gateway = new MockGateway().route('POST', '/api/chat/threads', {
       status: 201,
-      json: { id: 't1' },
+      json: { schema_version: '1.0', thread: { id: THREAD } },
     });
     const client = makeClient(gateway);
     await client.chat.threads.create({ clientThreadId: THREAD_CLIENT_ID, title: 'Hello' });
@@ -317,7 +350,7 @@ describe('chat threads', () => {
   it('scopes a thread to a project', async () => {
     const gateway = new MockGateway().route('POST', '/api/chat/threads', {
       status: 201,
-      json: { id: 't1' },
+      json: { schema_version: '1.0', thread: { id: THREAD } },
     });
     await makeClient(gateway).chat.threads.create({
       mode: 'multi',
@@ -344,7 +377,7 @@ describe('chat threads', () => {
   it('sends an identical body when the same client thread id is reused', async () => {
     const gateway = new MockGateway().route('POST', '/api/chat/threads', {
       status: 201,
-      json: { id: 't1' },
+      json: { schema_version: '1.0', thread: { id: THREAD } },
     });
     const client = makeClient(gateway);
     await client.chat.threads.create({ clientThreadId: THREAD_CLIENT_ID });
@@ -453,7 +486,21 @@ describe('documents, media and workspaces', () => {
     ).rejects.toThrow(/exactly one/);
   });
 
-  it('initiates a media upload, with and without an idempotency key', async () => {
+  it('initiates a media upload, minting an idempotency key or taking the caller one', async () => {
+    // INVERTED 2026-12-11. This test previously asserted
+    //   expect(gateway.last.headers['idempotency-key']).toBeUndefined();
+    // on the call that passes no key. That encoded the DEFECT as the
+    // expectation: the contract marks `Idempotency-Key` REQUIRED on this
+    // operation, and production answers 422 VALIDATION_FAILED with
+    // details.field = "Idempotency-Key" when it is absent. So the assertion
+    // would have FAILED the fix and PASSED the bug -- and because it was
+    // green, it read as deliberate coverage of a decision rather than as the
+    // hole it was.
+    //
+    // The absence-shaped assertion is the tell. If the behaviour it pins
+    // turned out to be wrong, the test would have to be DELETED rather than
+    // changed, which is the signature of a test encoding a choice instead of
+    // a requirement.
     const gateway = new MockGateway().route('POST', '/api/media/uploads/init', {
       json: { upload_id: 'u1' },
     });
@@ -464,7 +511,7 @@ describe('documents, media and workspaces', () => {
     });
     expect(gateway.last.body).toEqual({ filename: 'a.png', content_type: 'image/png' });
     expect(result.upload_id).toBe('u1');
-    expect(gateway.last.headers['idempotency-key']).toBeUndefined();
+    expect(gateway.last.headers['idempotency-key']).toMatch(UUID_RE);
 
     await client.media.initUpload({ filename: 'a.png' }, { idempotencyKey: 'abc-123' });
     expect(gateway.last.headers['idempotency-key']).toBe('abc-123');

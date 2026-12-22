@@ -25,7 +25,7 @@ export function contractSnapshot(): ContractDocument {
   return document as unknown as ContractDocument;
 }
 
-/** The `info.version` of the pinned contract, e.g. `'2026-08-11'`. */
+/** The `info.version` of the pinned contract, e.g. `'2026-12-10.1'`. */
 export function contractVersion(): string {
   return contractSnapshot().info.version;
 }

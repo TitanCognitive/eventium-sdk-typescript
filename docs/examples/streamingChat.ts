@@ -5,9 +5,16 @@
  * the final string. Atlas reports what it grounded the answer on through
  * `atlas.evidence` and `atlas.no_evidence` events, which is the part a client
  * that only concatenates text throws away.
+ *
+ * A TURN HAPPENS INSIDE A THREAD, so every example here creates one first and
+ * streams against its id. Earlier versions of this file called
+ * `client.chat.stream({ message })` with no thread, which built a request the
+ * gateway refuses with `422` -- it was wrong in the SDK and wrong here, and
+ * the offline suite did not catch either because the test gateway accepted any
+ * body it was given.
  */
 
-import { deltaText, Eventium, StreamError, type ChatEvent } from '@eventium/sdk';
+import { deltaText, Eventium, StreamError, threadIdOf, type ChatEvent } from '@eventium/sdk';
 
 export interface StreamResult {
   text: string;
@@ -21,8 +28,14 @@ export async function run(client: Eventium): Promise<StreamResult> {
   const evidence: Array<Record<string, unknown>> = [];
   let grounded: boolean | undefined;
 
+  const thread = await client.chat.threads.create({ title: 'Helios enquiry' });
+
   const stream = await client.chat.stream({
     message: 'What do you know about project Helios?',
+    // `threadIdOf` rather than `thread.id`: the gateway returns the id under
+    // `id` on some responses and `thread_id` on others, and neither is
+    // guaranteed by the published schema.
+    threadId: threadIdOf(thread),
   });
 
   try {
@@ -76,10 +89,24 @@ export async function run(client: Eventium): Promise<StreamResult> {
   };
 }
 
-/** Resume an interrupted stream instead of re-running the whole turn. */
+/**
+ * Resume an interrupted stream instead of re-running the whole turn.
+ *
+ * `lastEventId` alone is not enough. `clientRequestId` is the turn's durable
+ * execution identity: re-send the SAME value the interrupted turn used, or the
+ * server dispatches a SECOND execution rather than re-attaching to the first.
+ * That is a silent duplicate run, not a visible error -- it costs a metered
+ * unit and produces a second answer nobody asked for. Keep the value from the
+ * original call; do not mint a fresh one on reconnect.
+ */
 export async function resume(
   client: Eventium,
-  params: { message: string; lastEventId: string },
+  params: {
+    message: string;
+    threadId: string;
+    lastEventId: string;
+    clientRequestId?: string;
+  },
 ): Promise<string> {
   const stream = await client.chat.stream(params);
   return stream.text();
@@ -88,9 +115,10 @@ export async function resume(
 /** Cancel from the client side once enough text has arrived. */
 export async function stopEarly(
   client: Eventium,
-  params: { message: string; maxChars?: number },
+  params: { message: string; threadId?: string; maxChars?: number },
 ): Promise<string> {
-  const stream = await client.chat.stream({ message: params.message });
+  const threadId = params.threadId ?? threadIdOf(await client.chat.threads.create());
+  const stream = await client.chat.stream({ message: params.message, threadId });
   let collected = '';
   for await (const event of stream) {
     collected += deltaText(event);
@@ -105,9 +133,14 @@ export async function stopEarly(
 /** Abort from outside the loop, e.g. when a user navigates away. */
 export async function withAbortSignal(
   client: Eventium,
-  params: { message: string; signal: AbortSignal },
+  params: { message: string; threadId?: string; signal: AbortSignal },
 ): Promise<ChatEvent[]> {
-  const stream = await client.chat.stream({ message: params.message, signal: params.signal });
+  const threadId = params.threadId ?? threadIdOf(await client.chat.threads.create());
+  const stream = await client.chat.stream({
+    message: params.message,
+    threadId,
+    signal: params.signal,
+  });
   return stream.collect();
 }
 

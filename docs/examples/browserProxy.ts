@@ -10,7 +10,7 @@
  * Your server holds the credential; the browser holds a session with your app.
  */
 
-import { Eventium } from '@eventium/sdk';
+import { Eventium, threadIdOf } from '@eventium/sdk';
 
 // ---------------------------------------------------------------------------
 // On your server. The credential lives here and nowhere else.
@@ -38,8 +38,19 @@ export async function handleChat(
   user: AppUser,
   message: string,
   client: Eventium = server,
+  thread?: string,
 ): Promise<ReadableStream<Uint8Array>> {
-  const stream = await client.chat.stream({ message, workspaceId: user.workspaceId });
+  // A turn happens inside a thread. A real proxy stores the thread id against
+  // the conversation and passes it in; this example creates one per call so it
+  // stays self-contained. What it must NOT do is take the thread id from the
+  // browser unchecked -- that would let a caller address someone else's thread,
+  // which is the same class of mistake as trusting a client-supplied scope.
+  const threadId = thread ?? threadIdOf(await client.chat.threads.create());
+  const stream = await client.chat.stream({
+    message,
+    threadId,
+    workspaceId: user.workspaceId,
+  });
 
   // Re-emit as NDJSON so the browser gets the same event shape, minus the
   // credential and minus any scope it could tamper with.

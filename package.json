@@ -1,6 +1,6 @@
 {
   "name": "@eventium/sdk",
-  "version": "0.1.0",
+  "version": "0.1.6",
   "description": "Official TypeScript/JavaScript client for the Eventium API",
   "keywords": [
     "eventium",
@@ -41,13 +41,15 @@
     "NOTICE"
   ],
   "scripts": {
+    "prepack": "npm run build",
     "build": "tsup",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:live": "vitest run --config vitest.live.config.ts",
     "lint": "eslint src test",
     "contract:drift": "python ../contract/pipeline/check_drift.py",
-    "prepublishOnly": "npm run typecheck && npm run test && npm run build"
+    "prepublishOnly": "npm run typecheck && npm run test && npm run build && node scripts/githead.mjs stamp",
+    "postpublish": "node scripts/githead.mjs clear"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

@@ -330,10 +330,25 @@ export function backoffMs(
  * Three independent grounds, any one of which is enough: the method is safe,
  * so a replay cannot create a second effect; the server set `retryable: true`
  * in its own envelope, being the only party that knows whether its handler had
- * an effect before it failed; or the caller supplied an idempotency key.
+ * an effect before it failed; or **the caller supplied** an idempotency key.
  *
  * Absent all three, a 503 on a POST is *not* retried: the request may well
  * have been applied, and a silent duplicate is worse than a visible error.
+ *
+ * THE WORD "CALLER" IS LOAD-BEARING, and this is the one thing to preserve if
+ * this function is ever touched. Since 0.1.3 the transport sends an
+ * `Idempotency-Key` on EVERY non-safe request, minting one when the caller
+ * passed none — the gateway requires the header far more widely than the
+ * contract declares it. If a MINTED key satisfied the third ground, the SDK
+ * would begin automatically retrying POSTs on every path, including the ~25
+ * where there is no evidence the server holds a claim to deduplicate against.
+ * A retry there is a genuine duplicate write, not a safe replay.
+ *
+ * So eligibility stays keyed on a key the caller chose (or on the server's own
+ * `retryable: true`), never on the presence of the header. `Eventium.request`
+ * passes `spec.idempotencyKey` — the caller's value — and the minted key never
+ * leaves `buildHeaders`. The observable retry behaviour of this SDK is
+ * unchanged by the header work; only the header changed.
  */
 export function shouldRetryStatus(
   error: APIStatusError,
@@ -353,6 +368,10 @@ export function shouldRetryStatus(
  * A connection failure or timeout does not say whether the server received and
  * acted on the request, so the same rule applies minus the server's own
  * statement, which by definition never arrived.
+ *
+ * `idempotencyKey` here is the CALLER's, for the reason set out on
+ * {@link shouldRetryStatus}: the transport now always sends the header, and a
+ * minted key must not widen what gets replayed.
  */
 export function shouldRetryConnection(method: string, idempotencyKey?: string): boolean {
   return SAFE_METHODS.has(method.toUpperCase()) || Boolean(idempotencyKey);

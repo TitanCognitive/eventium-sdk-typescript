@@ -48,7 +48,15 @@ export interface PublicConfig extends EventiumObject {
   mcp_hub_url?: string;
   apex_public_url?: string;
   oauth_issuer_url?: string;
-  feature_flags?: Record<string, unknown>;
+  // `feature_flags` is deliberately NOT declared. Removed before first
+  // publication, 2026-12-04, as a release decision: eight of the nine flags
+  // the server advertises appear in no conditional on the deployed pin, so a
+  // typed accessor would make every key a contract we could not remove.
+  //
+  // Still reachable: `EventiumObject` declares `[key: string]: unknown` and
+  // this interface extends it, so `config.feature_flags` resolves as `unknown`
+  // and needs a cast -- reachable, obviously unsupported, exactly the friction
+  // intended. Expose individual flags, typed, once they enforce something.
 }
 
 /**
@@ -251,15 +259,49 @@ export function deltaText(event: ChatEvent): string {
   return '';
 }
 
+/**
+ * The `mode` of a streamed turn.
+ *
+ * A different closed set from {@link ThreadMode}: `single`/`multi` belong to
+ * thread creation and are refused here.
+ */
+export type StreamMode = 'auto' | 'write' | 'rule';
+
 export interface ChatStreamParams {
-  message: string;
-  threadId?: string;
+  /**
+   * The turn's message. A string is wrapped as `{ id, content }`; an object is
+   * forwarded with its `id` validated as a UUID, or minted when absent.
+   */
+  message: string | Record<string, unknown>;
+  /**
+   * REQUIRED. A turn happens inside a thread — create one with
+   * `client.chat.threads.create()` and pass its id. Optional through 0.1.2,
+   * which made the documented one-argument call unable to succeed.
+   */
+  threadId: string;
+  /** Defaults to `'auto'`. */
+  mode?: StreamMode;
+  /**
+   * The turn's durable execution identity, minted when omitted.
+   *
+   * Re-send the SAME value to resume: an unknown value on reconnect makes the
+   * server dispatch a second execution rather than re-attaching to the first,
+   * which is a silent duplicate run rather than a visible error.
+   */
+  clientRequestId?: string;
+  /** The `message.id`, minted when omitted. Must be a UUID. */
+  messageId?: string;
+  attachmentIds?: string[];
+  context?: Record<string, unknown>;
+  rule?: Record<string, unknown>;
   workspaceId?: string;
   projectId?: string;
   channelId?: string;
   /** Resume an interrupted stream instead of re-running the turn. */
   lastEventId?: string;
   requestId?: string;
+  /** Overrides the key the transport would otherwise mint for this call. */
+  idempotencyKey?: string;
   signal?: AbortSignal;
   extra?: Record<string, unknown>;
 }

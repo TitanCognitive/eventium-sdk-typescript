@@ -31,7 +31,9 @@ import {
   jsonResponse,
   MockGateway,
   ndjsonResponse,
+  CLIENT_REQUEST_ID,
   TEST_KEY,
+  THREAD,
   WORKSPACE,
 } from './helpers.js';
 
@@ -94,12 +96,29 @@ function fullGateway(): MockGateway {
     })
     .route('POST', '/api/documents/ingest', { status: 202, json: { job_id: 'j1' } })
     .route('POST', '/api/media/uploads/init', { json: { upload_id: 'u1' } })
-    .route('GET', '/api/chat/threads', { json: { threads: [] } })
+    .route('GET', '/api/chat/threads', { json: { schema_version: '1.0', items: [] } })
     .routeHandler('POST', '/api/chat/threads', (request) =>
       jsonResponse(
         {
-          id: `t-${String((request.body as { client_thread_id: string }).client_thread_id).slice(0, 8)}`,
-          client_thread_id: (request.body as { client_thread_id: string }).client_thread_id,
+          // THE REAL ENVELOPE, read out of the gateway handler rather than
+          // invented: the 201 is `{ schema_version, thread }`, and the
+          // published contract declares no schema for it at all -- only the
+          // description "ThreadV1" -- so the contract cannot tell you this.
+          //
+          // This fixture has now been wrong twice, each time in a way that
+          // certified a defect. It first answered `t-<8 chars>`, a shape no
+          // real response has. Corrected to a flat UUID, it still hid the
+          // envelope, so `create()` returning the raw body looked fine here
+          // while handing callers a thread whose id was undefined -- which is
+          // what java and kotlin shipped. A fixture invented rather than
+          // observed certifies a flow that cannot happen.
+          schema_version: '1.0',
+          thread: {
+            id: (request.body as { client_thread_id: string }).client_thread_id,
+            client_thread_id: (request.body as { client_thread_id: string }).client_thread_id,
+            mode: 'single',
+            title: 'example',
+          },
         },
         201,
       ),
@@ -194,12 +213,23 @@ describe('streamingChat', () => {
     });
   });
 
-  it('resumes with a last event id', async () => {
+  it('resumes with a last event id, re-sending the same client_request_id', async () => {
     const gateway = fullGateway();
     await expect(
-      streamingChat.resume(exampleClient(gateway), { message: 'hi', lastEventId: 'evt-2' }),
+      streamingChat.resume(exampleClient(gateway), {
+        message: 'hi',
+        threadId: THREAD,
+        lastEventId: 'evt-2',
+        clientRequestId: CLIENT_REQUEST_ID,
+      }),
     ).resolves.toBe('Red is a colour.');
     expect(gateway.last.headers['last-event-id']).toBe('evt-2');
+    // Re-attaching to the running turn depends on this value being the SAME
+    // one the interrupted turn used. A fresh id makes the server start a
+    // second execution instead, which is a silent duplicate run.
+    expect((gateway.last.body as { client_request_id: string }).client_request_id).toBe(
+      CLIENT_REQUEST_ID,
+    );
   });
 
   it('stops early and reports the stream incomplete', async () => {

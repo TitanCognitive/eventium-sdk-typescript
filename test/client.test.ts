@@ -126,10 +126,10 @@ describe('construction', () => {
   });
 
   it('exposes the contract it was built against', () => {
-    expect(contractVersion()).toBe('2026-08-11');
+    expect(contractVersion()).toBe('2026-12-10.1');
     const snapshot = contractSnapshot();
     expect(snapshot.openapi.startsWith('3.')).toBe(true);
-    expect(Object.keys(snapshot.paths)).toHaveLength(34);
+    expect(Object.keys(snapshot.paths)).toHaveLength(37);
   });
 
   it('exposes a version that matches package.json', async () => {

@@ -32,6 +32,7 @@ import {
   isHealthy,
   NotFoundError,
   PermissionDeniedError,
+  threadIdOf,
 } from '../src/index.js';
 
 const BASE_URL = process.env.EVENTIUM_LIVE_BASE_URL ?? 'https://api.eventium.ai';
@@ -207,7 +208,17 @@ describe('authorised: needs a working key', () => {
       timeout: { request: 30_000, stream: 180_000 },
       env: {},
     });
-    const stream = await client.chat.stream({ message: 'Reply with the single word: ready.' });
+    // A turn happens inside a thread, so the live arm creates one first. The
+    // one-argument form this used to call answers 422 against the real
+    // gateway -- the live suite asserted a call that could not succeed.
+    const thread = await client.chat.threads.create({
+      clientThreadId: crypto.randomUUID(),
+      title: '@eventium/sdk live stream test',
+    });
+    const stream = await client.chat.stream({
+      message: 'Reply with the single word: ready.',
+      threadId: threadIdOf(thread),
+    });
     const events = await stream.collect();
     expect(events.length).toBeGreaterThan(0);
     expect(stream.completed).toBe(true);

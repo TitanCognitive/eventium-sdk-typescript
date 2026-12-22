@@ -198,22 +198,6 @@ export const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([
   408, 425, 429, 500, 502, 503, 504,
 ]);
 
-/**
- * A machine-readable error code, as distinct from a human sentence.
- *
- * The gateway's top-level `reason` field is OVERLOADED. Measured across the
- * backend it carries both machine codes (`atlas_entitlement_absent`,
- * `json_body_too_large`, `authority_revoked`) and prose (`Daily limit
- * reached`, `Heuristic fallback route.`, `trigger not matched`). Only the
- * first kind may be presented as `error.code`, which consumers branch on.
- *
- * This is the same distinction already enforced for the framework's numeric
- * `code`: a value being present in a code-shaped field does not make it a
- * code. Prose is preserved under `details.reason` instead of being discarded,
- * so nothing the server said is lost either way.
- */
-const MACHINE_CODE = /^[a-z][a-z0-9_]*$/;
-
 const BY_STATUS: Record<number, new (m: string, i: APIStatusErrorInit) => APIStatusError> = {
   400: BadRequestError,
   401: AuthenticationError,
@@ -295,27 +279,6 @@ export function errorFromResponse(
     // The framework puts the numeric status in `code`; that is not a
     // machine-readable error code and must not be presented as one.
     if (!code && typeof payload.code === 'string' && payload.code) code = payload.code;
-    // The FLAT dialect puts the machine-readable fields BESIDE `error` rather
-    // than inside it, so a string `error` does not mean the response carried
-    // no structure. `reason` is the gateway's other spelling of `code` — but
-    // only when it holds a code; see MACHINE_CODE.
-    if (typeof payload.reason === 'string' && payload.reason) {
-      if (!code && MACHINE_CODE.test(payload.reason)) {
-        code = payload.reason;
-      } else {
-        // Either `code` already won, or this reason is a human sentence. Keep
-        // it rather than drop it: the server said it.
-        details.reason ??= payload.reason;
-      }
-    }
-    // A stated `retryable` must beat this client's own guess from the status,
-    // wherever the server put it. Only the canonical envelope's nested copy
-    // was read, so a flat `"retryable": false` on a 503 — a status this client
-    // considers retryable — was silently inverted.
-    if (!retryableStated && typeof payload.retryable === 'boolean') {
-      retryable = payload.retryable;
-      retryableStated = true;
-    }
     if (typeof payload.detail === 'string' && payload.detail && payload.detail !== message) {
       details.detail ??= payload.detail;
     }

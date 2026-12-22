@@ -179,9 +179,17 @@ Defaults: 60s per request, 300s for a stream; two retries with exponential
 backoff and full jitter, honouring `Retry-After`.
 
 A **non-idempotent** request is retried only when the server said
-`retryable: true`, or when you passed an `idempotencyKey`. A `503` on a bare
-`POST` is not replayed: it may already have been applied, and a silent
+`retryable: true`, or when **you** passed an `idempotencyKey`. A `503` on a
+bare `POST` is not replayed: it may already have been applied, and a silent
 duplicate is worse than an error you can see.
+
+Since 0.1.3 the client sends an `Idempotency-Key` on **every** non-safe
+request, minting one when you pass none — the gateway requires the header more
+widely than the published contract declares it. That minted key deliberately
+does **not** make a `POST` eligible for automatic retry: a key you never saw
+cannot be deliberately re-sent, and replaying a write the server may have no
+claim recorded for is a duplicate, not a safe replay. Pass your own
+`idempotencyKey` when you want a retry — the SDK's or your own — to be safe.
 
 Every method takes an `AbortSignal`:
 
@@ -201,9 +209,14 @@ debugging it to the wrong place.
 per line — not Server-Sent Events.
 
 ```ts
-import { deltaText } from '@eventium/sdk';
+import { deltaText, threadIdOf } from '@eventium/sdk';
 
-const stream = await client.chat.stream({ message: 'What is project Helios?' });
+const thread = await client.chat.threads.create({ title: 'Helios enquiry' });
+
+const stream = await client.chat.stream({
+  message: 'What is project Helios?',
+  threadId: threadIdOf(thread),
+});
 
 for await (const event of stream) {
   if (event.type === 'atlas.evidence') console.log('[evidence]', event.data?.source);
@@ -213,11 +226,44 @@ for await (const event of stream) {
 console.log('complete:', stream.completed);
 ```
 
+A turn happens inside a thread, so `threadId` is **required**. It was optional
+through 0.1.2, and the one-argument form earlier copies of this README printed
+could not succeed — the gateway answers `422`. `threadIdOf` is used rather than
+`thread.id` because the gateway returns the id under `id` on some responses and
+`thread_id` on others.
+
 Breaking out of the loop closes the body, which is how a turn is cancelled
 from the client side. An `error` event throws `StreamError`, and a stream that
 ends without its terminal `done` event throws too — a 200 status is not
-evidence that a turn finished. Pass `lastEventId: stream.lastEventId` to resume
-rather than re-run.
+evidence that a turn finished.
+
+To resume rather than re-run, pass `lastEventId: stream.lastEventId` **and the
+same `clientRequestId` the interrupted turn used**:
+
+```ts
+// Mint it yourself when you intend to be able to resume, so you still hold the
+// value after the connection drops.
+const clientRequestId = crypto.randomUUID();
+const threadId = threadIdOf(thread);
+
+const stream = await client.chat.stream({ message, threadId, clientRequestId });
+
+// ... the connection drops mid-turn ...
+
+const resumed = await client.chat.stream({
+  message,
+  threadId,
+  clientRequestId, // the SAME value, not a new one
+  lastEventId: stream.lastEventId,
+});
+```
+
+`clientRequestId` is the turn's durable execution identity, not a trace id. A
+reconnect carrying an **unknown** value makes the server dispatch a *second
+execution* instead of re-attaching to the first — a silent duplicate run that
+costs a metered unit and produces a second answer, rather than a visible
+error. Mint it once per logical turn (the SDK does when you omit it) and keep
+the value if you intend to resume.
 
 `stream.text()` consumes the stream and returns the assistant text, and still
 throws on a failure, so it is not a way to ignore one.
@@ -263,7 +309,7 @@ The contract this release was built against ships inside the package:
 ```ts
 import { contractSnapshot, contractVersion } from '@eventium/sdk';
 
-contractVersion();    // '2026-08-11'
+contractVersion();    // '2026-12-10.1'
 contractSnapshot();   // the full OpenAPI document
 ```
 
